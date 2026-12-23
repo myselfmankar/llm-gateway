@@ -1,0 +1,31 @@
+services:
+  mock:
+    build:
+      context: .
+      target: app
+    command: >
+      uvicorn mock_provider.main:app --host 0.0.0.0 --port 9000
+      --reload --reload-dir mock_provider
+    environment:
+      MOCK_BEHAVIOUR: '{"first_token_delay_ms": 200, "token_delay_ms": 20}'
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - ./mock_provider:/app/mock_provider:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:9000/stats', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Stays idle so tests and lint can run with `docker compose exec`.
+  test:
+    build:
+      context: .
+      target: dev
+    command: sleep infinity
+    init: true
+    volumes:
+      - ./mock_provider:/app/mock_provider:ro
+      - ./tests:/app/tests:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
