@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Build step 1 is done: mock provider, streaming pass-through, token counting and `/metrics`. Only the first provider of each model is used. Anything about retries, fallback, breaker, keys, limits, budgets, Prometheus, Grafana or k6 is still the plan, so check that a file exists before relying on it.
+Build steps 1 and 2 are done: mock provider, streaming pass-through, token counting, `/metrics`, retry, fallback and circuit breaker. Anything about keys, limits, budgets, Prometheus, Grafana or k6 is still the plan, so check that a file exists before relying on it.
 
 In the step that needs it, add each service to `docker-compose.yml`, and each new package to the `app` stage of the `Dockerfile` and to the `test` service's mounts.
 
@@ -63,12 +63,12 @@ How the modules fit together for one `/v1/chat/completions` call:
 2. Never buffer a whole streamed response in memory. Pass chunks through and count tokens on a side path that cannot slow the stream.
 3. Fail over only before the first byte is sent to the client. After that, send an SSE error event, close the stream and record a metric.
 4. Rate limits and budgets use atomic Redis operations (Lua scripts). Budgets use reserve-then-reconcile so parallel requests cannot overspend.
-5. Circuit breaker states are closed, open and half-open. Open for 30 s by default.
+5. Circuit breaker states are closed, open and half-open. Open for 30 s by default. State is per provider and kept in memory, so each gateway process has its own. A mid-stream drop counts as a failure.
 6. When the provider omits usage, fall back to a tokenizer estimate.
 7. Return 429 with a clear error code for rate limit and for budget exceeded.
 8. Cancel the upstream request when the client disconnects.
 9. Document every failure behaviour in the README and cover it with a test.
-10. Retry or fall back on connection errors, timeouts, 429 and 5xx. Return other 4xx errors straight to the client.
+10. Retry on connection errors, 429 and 5xx, then fall back. A timeout falls back without a retry. Return other 4xx errors straight to the client.
 11. Reserve estimated input tokens (plus a safety margin) and `max_tokens`, priced at the most expensive provider in the fallback list. If the client omits `max_tokens`, set and enforce a default cap.
 12. If Redis is down, reject requests with a 503, to keep the zero-overspend guarantee.
 
@@ -87,7 +87,7 @@ Semantic cache, PII redaction, OpenTelemetry, Postgres, admin UI, OpenAI or Anth
 
 - Keys go in `.env` (loaded locally); keep `.env.example` with placeholders only. Never commit `.env` or real keys.
 - The repo already has a `.gitignore`; check that `.env` and local data folders are ignored before the first commit.
-- Use short feature branches and small commits with clear messages.
+- Work directly on `main`, with small commits and clear messages. Do not create feature branches.
 
 ## Working with the owner
 

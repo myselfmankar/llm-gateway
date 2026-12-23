@@ -1,7 +1,8 @@
 import time
 
-from prometheus_client import CollectorRegistry, Counter, Histogram
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
+from gateway.breaker import CircuitBreaker
 from gateway.tokens import TokenCounter
 
 
@@ -20,6 +21,30 @@ class Metrics:
             ["model", "provider", "kind", "source"],
             registry=self.registry,
         )
+        self.retries = Counter(
+            "gateway_retries",
+            "Extra attempts on the same provider",
+            ["provider"],
+            registry=self.registry,
+        )
+        self.fallbacks = Counter(
+            "gateway_fallbacks",
+            "Requests served by a provider that was not the first choice",
+            ["model", "provider"],
+            registry=self.registry,
+        )
+        self.provider_failures = Counter(
+            "gateway_provider_failures",
+            "Failed attempts, including those hidden from the client by a retry or fallback",
+            ["provider", "reason"],
+            registry=self.registry,
+        )
+        self.breaker_state = Gauge(
+            "gateway_breaker_state",
+            "0 closed, 1 half-open, 2 open",
+            ["provider"],
+            registry=self.registry,
+        )
         self.first_token = Histogram(
             "gateway_time_to_first_token_seconds",
             "Time from request to the first streamed event",
@@ -28,15 +53,30 @@ class Metrics:
             registry=self.registry,
         )
 
+    def watch_breakers(self, breakers: dict[str, CircuitBreaker]) -> None:
+        for provider, breaker in breakers.items():
+            self.breaker_state.labels(provider).set_function(lambda b=breaker: b.state)
+
 
 class RequestRecord:
     """Collects what one request used and writes it to the metrics when it ends."""
 
-    def __init__(self, metrics: Metrics, model: str, provider: str, counter: TokenCounter) -> None:
+    def __init__(self, metrics: Metrics, model: str, counter: TokenCounter) -> None:
         self.counter = counter
         self._metrics = metrics
-        self._labels = {"model": model, "provider": provider}
+        self._labels = {"model": model, "provider": "none"}
         self._started = time.perf_counter()
+
+    def start_attempt(self, provider: str, is_retry: bool) -> None:
+        self._labels["provider"] = provider
+        if is_retry:
+            self._metrics.retries.labels(provider).inc()
+
+    def provider_failed(self, reason: str) -> None:
+        self._metrics.provider_failures.labels(self._labels["provider"], reason).inc()
+
+    def fell_back(self) -> None:
+        self._metrics.fallbacks.labels(**self._labels).inc()
 
     def first_event(self) -> None:
         elapsed = time.perf_counter() - self._started

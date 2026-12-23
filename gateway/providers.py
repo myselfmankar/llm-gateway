@@ -5,7 +5,8 @@ import httpx
 
 from gateway.config import ProviderConfig
 
-CONNECT_TIMEOUT_SECONDS = 5
+# Kept short because a vanished host hangs here, delaying the fallback.
+CONNECT_TIMEOUT_SECONDS = 2
 
 
 def build_request(

@@ -3,13 +3,24 @@
 providers:
   mock:
     base_url: http://localhost:9000/v1
+  mock_backup:
+    base_url: http://localhost:9001/v1
   ollama:
     base_url: http://localhost:11434/v1
 
+# Targets are tried in order.
 models:
   mock-chat:
     - provider: mock
       model: mock-model
+    - provider: mock_backup
+      model: mock-backup-model
   llama:
     - provider: ollama
       model: llama3.2
+
+reliability:
+  retries: 1
+  backoff_seconds: 0.2
+  breaker_failures: 5
+  breaker_open_seconds: 30

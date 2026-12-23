@@ -1,6 +1,16 @@
 import json
 
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+
+
+class UpstreamFailure(Exception):
+    """A provider failed before anything reached the client, so another attempt is safe."""
+
+    def __init__(self, reason: str, response: Response, retry_same_provider: bool = True) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.response = response
+        self.retry_same_provider = retry_same_provider
 
 
 def error_body(code: str, message: str) -> dict[str, dict[str, str]]:

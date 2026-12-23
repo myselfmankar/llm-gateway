@@ -21,11 +21,21 @@ class Target(BaseModel):
     model: str
 
 
+class ReliabilityConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    retries: int = Field(default=1, ge=0)
+    backoff_seconds: float = Field(default=0.2, ge=0)
+    breaker_failures: int = Field(default=5, ge=1)
+    breaker_open_seconds: float = Field(default=30, gt=0)
+
+
 class GatewayConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     providers: dict[str, ProviderConfig]
     models: dict[str, list[Target]]
+    reliability: ReliabilityConfig = ReliabilityConfig()
 
     @model_validator(mode="after")
     def check_targets(self) -> Self:

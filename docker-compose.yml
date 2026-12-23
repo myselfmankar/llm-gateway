@@ -8,6 +8,7 @@ services:
       --reload --reload-dir gateway
     environment:
       MOCK_BASE_URL: http://mock:9000/v1
+      MOCK_BACKUP_BASE_URL: http://mock-backup:9000/v1
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -19,13 +20,15 @@ services:
     depends_on:
       mock:
         condition: service_healthy
+      mock-backup:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8080/metrics', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 5
 
-  mock:
+  mock: &mock
     build:
       context: .
       target: app
@@ -43,6 +46,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+
+  mock-backup:
+    <<: *mock
+    ports:
+      - "127.0.0.1:9001:9000"
 
   # Stays idle so tests and lint can run with `docker compose exec`.
   test:

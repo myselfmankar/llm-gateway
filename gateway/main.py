@@ -9,11 +9,13 @@ from fastapi.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from gateway.config import GatewayConfig, load_config
+from gateway.breaker import CircuitBreaker
+from gateway.config import GatewayConfig, Target, load_config
 from gateway.errors import error_response
 from gateway.metrics import Metrics, RequestRecord
 from gateway.providers import build_request
-from gateway.proxy import proxy_chat
+from gateway.proxy import forward, respond
+from gateway.router import route
 from gateway.tokens import TokenCounter, encoding
 
 CONFIG_PATH = Path("config/providers.yaml")
@@ -39,6 +41,12 @@ def upstream_payload(request: ChatRequest, model: str) -> dict[str, Any]:
 
 def create_app(config: GatewayConfig) -> FastAPI:
     metrics = Metrics()
+    settings = config.reliability
+    breakers = {
+        name: CircuitBreaker(settings.breaker_failures, settings.breaker_open_seconds)
+        for name in config.providers
+    }
+    metrics.watch_breakers(breakers)
     client = httpx.AsyncClient(limits=httpx.Limits(max_connections=1000))
 
     @asynccontextmanager
@@ -64,14 +72,16 @@ def create_app(config: GatewayConfig) -> FastAPI:
         if targets is None:
             return error_response(404, "model_not_found", f"Unknown model {request.model!r}")
 
-        target = targets[0]
-        payload = upstream_payload(request, target.model)
-        upstream = build_request(client, config.providers[target.provider], payload)
-        record = RequestRecord(
-            metrics, request.model, target.provider, TokenCounter(request.messages)
-        )
+        record = RequestRecord(metrics, request.model, TokenCounter(request.messages))
         wants_usage = bool((request.stream_options or {}).get("include_usage"))
-        return await proxy_chat(http, client, upstream, record, hide_usage=not wants_usage)
+
+        async def send(target: Target) -> Response:
+            payload = upstream_payload(request, target.model)
+            upstream = build_request(client, config.providers[target.provider], payload)
+            breaker = breakers[target.provider]
+            return await forward(client, upstream, record, breaker, hide_usage=not wants_usage)
+
+        return await respond(http, route(targets, send, breakers, settings, record), record)
 
     return app
 

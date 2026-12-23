@@ -17,6 +17,7 @@ class Behaviour(BaseModel):
     completion_tokens: int = Field(default=20, ge=1)
     include_usage: bool = True
     error_status: int | None = Field(default=None, ge=400, le=599)
+    error_count: int | None = Field(default=None, ge=1)
     drop_after_tokens: int | None = Field(default=None, ge=0)
 
 
@@ -124,11 +125,12 @@ def create_app(initial: Behaviour | None = None) -> FastAPI:
     app = FastAPI(title="Mock provider")
     behaviour = initial or Behaviour()
     stats = Stats()
+    errors_sent = 0
 
     @app.put("/behaviour")
     async def set_behaviour(new: Behaviour) -> Behaviour:
-        nonlocal behaviour
-        behaviour = new
+        nonlocal behaviour, errors_sent
+        behaviour, errors_sent = new, 0
         return behaviour
 
     @app.get("/stats")
@@ -137,8 +139,11 @@ def create_app(initial: Behaviour | None = None) -> FastAPI:
 
     @app.post("/v1/chat/completions", response_model=None)
     async def chat(request: ChatRequest, http: Request) -> Response:
+        nonlocal errors_sent
         stats.requests += 1
-        if behaviour.error_status is not None:
+        errors_left = behaviour.error_count is None or errors_sent < behaviour.error_count
+        if behaviour.error_status is not None and errors_left:
+            errors_sent += 1
             error = {"message": "Injected failure", "type": "mock_error", "code": "mock_failure"}
             return JSONResponse({"error": error}, status_code=behaviour.error_status)
         if request.stream:

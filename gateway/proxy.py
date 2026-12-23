@@ -7,7 +7,8 @@ from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from gateway.errors import error_event, error_response
+from gateway.breaker import CircuitBreaker
+from gateway.errors import UpstreamFailure, error_event, error_response
 from gateway.metrics import RequestRecord
 from gateway.tokens import is_usage_only
 
@@ -36,10 +37,12 @@ class RelayResponse(StreamingResponse):
         first: bytes,
         rest: AsyncIterator[bytes],
         record: RequestRecord,
+        breaker: CircuitBreaker,
         hide_usage: bool,
     ) -> None:
         self._upstream = upstream
         self._record = record
+        self._breaker = breaker
         self._hide_usage = hide_usage
         self._outcome = "client_disconnected"
         super().__init__(self._relay(first, rest), media_type=upstream.headers.get("content-type"))
@@ -64,6 +67,11 @@ class RelayResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
+            if self._outcome == "completed":
+                self._breaker.record_success()
+            elif self._outcome == "interrupted":
+                self._breaker.record_failure()
+                self._record.provider_failed("interrupted")
             self._record.finish(self._outcome)
             await self._upstream.aclose()
 
@@ -75,21 +83,46 @@ async def prepend(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[byt
 
 
 async def forward(
-    client: httpx.AsyncClient, request: httpx.Request, record: RequestRecord, hide_usage: bool
+    client: httpx.AsyncClient,
+    request: httpx.Request,
+    record: RequestRecord,
+    breaker: CircuitBreaker,
+    hide_usage: bool,
+) -> Response:
+    try:
+        return await open_response(client, request, record, breaker, hide_usage)
+    except httpx.TimeoutException as error:
+        response = error_response(504, "upstream_timeout", "The provider took too long to respond")
+        # Retrying here could make the client wait out the full timeout a second time.
+        raise UpstreamFailure("timeout", response, retry_same_provider=False) from error
+    except httpx.HTTPError as error:
+        response = error_response(502, "upstream_unavailable", "The provider could not be reached")
+        raise UpstreamFailure("connection", response) from error
+
+
+async def open_response(
+    client: httpx.AsyncClient,
+    request: httpx.Request,
+    record: RequestRecord,
+    breaker: CircuitBreaker,
+    hide_usage: bool,
 ) -> Response:
     upstream = await client.send(request, stream=True)
     relaying = False
     try:
-        is_stream = upstream.headers.get("content-type", "").startswith("text/event-stream")
-        if upstream.is_error or not is_stream:
+        media_type = upstream.headers.get("content-type", "")
+        if upstream.is_error or not media_type.startswith("text/event-stream"):
             content = await upstream.aread()
-            record.counter.feed_response(content)
+            response = Response(content, upstream.status_code, media_type=media_type)
+            if upstream.status_code == 429 or upstream.is_server_error:
+                raise UpstreamFailure("status", response)
+            breaker.record_success()
             if upstream.is_error:
                 record.finish("upstream_error", count_tokens=False)
             else:
+                record.counter.feed_response(content)
                 record.finish("completed")
-            media_type = upstream.headers.get("content-type")
-            return Response(content, upstream.status_code, media_type=media_type)
+            return response
 
         # Read one event before answering: until then the client can still get a real error status.
         events = split_events(upstream.aiter_bytes())
@@ -97,8 +130,9 @@ async def forward(
         if first is None:
             raise httpx.RemoteProtocolError("provider sent an empty stream")
         record.first_event()
+        breaker.confirm_alive()
         relaying = True
-        return RelayResponse(upstream, first, events, record, hide_usage)
+        return RelayResponse(upstream, first, events, record, breaker, hide_usage)
     finally:
         if not relaying:
             await upstream.aclose()
@@ -123,21 +157,11 @@ async def cancel_on_disconnect[T](http: Request, work: Coroutine[None, None, T])
         await asyncio.gather(task, watcher, return_exceptions=True)
 
 
-async def proxy_chat(
-    http: Request,
-    client: httpx.AsyncClient,
-    request: httpx.Request,
-    record: RequestRecord,
-    hide_usage: bool,
+async def respond(
+    http: Request, work: Coroutine[None, None, Response], record: RequestRecord
 ) -> Response:
     try:
-        return await cancel_on_disconnect(http, forward(client, request, record, hide_usage))
+        return await cancel_on_disconnect(http, work)
     except ClientDisconnected:
         record.finish("client_disconnected", count_tokens=False)
         return Response(status_code=499)
-    except httpx.TimeoutException:
-        record.finish("upstream_error", count_tokens=False)
-        return error_response(504, "upstream_timeout", "The provider took too long to respond")
-    except httpx.HTTPError:
-        record.finish("upstream_error", count_tokens=False)
-        return error_response(502, "upstream_unavailable", "The provider could not be reached")
