@@ -1,0 +1,143 @@
+import asyncio
+import re
+from collections.abc import AsyncIterator, Coroutine
+
+import httpx
+from fastapi import Request
+from fastapi.responses import Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
+
+from gateway.errors import error_event, error_response
+from gateway.metrics import RequestRecord
+from gateway.tokens import is_usage_only
+
+EVENT_END = re.compile(rb"\r?\n\r?\n")
+
+
+class ClientDisconnected(Exception):
+    pass
+
+
+async def split_events(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    buffer = b""
+    async for chunk in chunks:
+        buffer += chunk
+        while match := EVENT_END.search(buffer):
+            yield buffer[: match.end()]
+            buffer = buffer[match.end() :]
+    if buffer:
+        yield buffer
+
+
+class RelayResponse(StreamingResponse):
+    def __init__(
+        self,
+        upstream: httpx.Response,
+        first: bytes,
+        rest: AsyncIterator[bytes],
+        record: RequestRecord,
+        hide_usage: bool,
+    ) -> None:
+        self._upstream = upstream
+        self._record = record
+        self._hide_usage = hide_usage
+        self._outcome = "client_disconnected"
+        super().__init__(self._relay(first, rest), media_type=upstream.headers.get("content-type"))
+
+    async def _relay(self, first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        try:
+            async for event in prepend(first, rest):
+                # Clients may hang up as soon as they see [DONE], so mark success before sending it.
+                if event.strip() == b"data: [DONE]":
+                    self._outcome = "completed"
+                if not (self._hide_usage and is_usage_only(event)):
+                    yield event
+                self._record.counter.feed(event)
+            self._outcome = "completed"
+        except httpx.HTTPError:
+            if self._outcome != "completed":
+                self._outcome = "interrupted"
+                yield error_event("upstream_interrupted", "The provider stopped mid-response")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Clean up here, not in _relay: a disconnect can leave it suspended or never started.
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._record.finish(self._outcome)
+            await self._upstream.aclose()
+
+
+async def prepend(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    yield first
+    async for event in rest:
+        yield event
+
+
+async def forward(
+    client: httpx.AsyncClient, request: httpx.Request, record: RequestRecord, hide_usage: bool
+) -> Response:
+    upstream = await client.send(request, stream=True)
+    relaying = False
+    try:
+        is_stream = upstream.headers.get("content-type", "").startswith("text/event-stream")
+        if upstream.is_error or not is_stream:
+            content = await upstream.aread()
+            record.counter.feed_response(content)
+            if upstream.is_error:
+                record.finish("upstream_error", count_tokens=False)
+            else:
+                record.finish("completed")
+            media_type = upstream.headers.get("content-type")
+            return Response(content, upstream.status_code, media_type=media_type)
+
+        # Read one event before answering: until then the client can still get a real error status.
+        events = split_events(upstream.aiter_bytes())
+        first = await anext(events, None)
+        if first is None:
+            raise httpx.RemoteProtocolError("provider sent an empty stream")
+        record.first_event()
+        relaying = True
+        return RelayResponse(upstream, first, events, record, hide_usage)
+    finally:
+        if not relaying:
+            await upstream.aclose()
+
+
+async def wait_for_disconnect(http: Request) -> None:
+    while (await http.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def cancel_on_disconnect[T](http: Request, work: Coroutine[None, None, T]) -> T:
+    task = asyncio.create_task(work)
+    watcher = asyncio.create_task(wait_for_disconnect(http))
+    try:
+        await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+        raise ClientDisconnected
+    finally:
+        task.cancel()
+        watcher.cancel()
+        await asyncio.gather(task, watcher, return_exceptions=True)
+
+
+async def proxy_chat(
+    http: Request,
+    client: httpx.AsyncClient,
+    request: httpx.Request,
+    record: RequestRecord,
+    hide_usage: bool,
+) -> Response:
+    try:
+        return await cancel_on_disconnect(http, forward(client, request, record, hide_usage))
+    except ClientDisconnected:
+        record.finish("client_disconnected", count_tokens=False)
+        return Response(status_code=499)
+    except httpx.TimeoutException:
+        record.finish("upstream_error", count_tokens=False)
+        return error_response(504, "upstream_timeout", "The provider took too long to respond")
+    except httpx.HTTPError:
+        record.finish("upstream_error", count_tokens=False)
+        return error_response(502, "upstream_unavailable", "The provider could not be reached")

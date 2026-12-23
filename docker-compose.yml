@@ -1,4 +1,30 @@
 services:
+  gateway:
+    build:
+      context: .
+      target: app
+    command: >
+      uvicorn gateway.main:app --host 0.0.0.0 --port 8080
+      --reload --reload-dir gateway
+    environment:
+      MOCK_BASE_URL: http://mock:9000/v1
+      OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./gateway:/app/gateway:ro
+      - ./config:/app/config:ro
+    depends_on:
+      mock:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8080/metrics', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   mock:
     build:
       context: .
@@ -27,5 +53,7 @@ services:
     init: true
     volumes:
       - ./mock_provider:/app/mock_provider:ro
+      - ./gateway:/app/gateway:ro
+      - ./config:/app/config:ro
       - ./tests:/app/tests:ro
       - ./pyproject.toml:/app/pyproject.toml:ro

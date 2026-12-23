@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Only `mock_provider/`, its tests and their Docker setup exist so far (build step 1a). In the step that needs it, add each service to `docker-compose.yml` and each new package to the `app` stage of the `Dockerfile` and to the `test` service's mounts. The rest of the commands and layout below are the plan: check that a file exists before relying on it, and remove this section once build step 1 lands.
+Build step 1 is done: mock provider, streaming pass-through, token counting and `/metrics`. Only the first provider of each model is used. Anything about retries, fallback, breaker, keys, limits, budgets, Prometheus, Grafana or k6 is still the plan, so check that a file exists before relying on it.
+
+In the step that needs it, add each service to `docker-compose.yml`, and each new package to the `app` stage of the `Dockerfile` and to the `test` service's mounts.
 
 ## Project
 
@@ -21,7 +23,7 @@ Python 3.12, FastAPI, uvicorn, httpx (async), redis-py (asyncio), prometheus-cli
 ## Commands
 
 - Install: `pip install -e .[dev]`
-- Start the stack: `docker compose up -d`. Source is mounted and auto-reloads, so do not rebuild or restart after code changes
+- Start the stack: `docker compose up -d`. Source is mounted and auto-reloads, so do not rebuild or restart after code changes. After editing `config/*.yaml`, run `docker compose restart gateway`
 - Rebuild only when `pyproject.toml` dependencies or the `Dockerfile` change: `docker compose up -d --build`
 - Tests in Docker: `docker compose exec test python -m pytest -q -p no:cacheprovider`
 - Lint in Docker: `docker compose exec test ruff check --no-cache .`
@@ -37,7 +39,7 @@ Update this section as the real commands appear.
 
 ## Layout
 
-- `gateway/`: app code (`main.py`, `config.py`, `auth.py`, `proxy.py`, `providers.py`, `router.py`, `breaker.py`, `limiter.py`, `budget.py`, `metrics.py`, `tokens.py`)
+- `gateway/`: app code (`main.py`, `config.py`, `auth.py`, `proxy.py`, `providers.py`, `router.py`, `errors.py`, `breaker.py`, `limiter.py`, `budget.py`, `metrics.py`, `tokens.py`)
 - `mock_provider/`: fake OpenAI-style provider with configurable latency, token count, usage and failure injection
 - `config/`: `teams.yaml` (keys, rate limits, budgets), `providers.yaml` (base URLs, prices, model aliases)
 - `monitoring/`: Prometheus config, Grafana provisioning and dashboard JSON
@@ -52,7 +54,7 @@ How the modules fit together for one `/v1/chat/completions` call:
 1. `auth.py` maps the virtual key to a team from `teams.yaml`.
 2. `limiter.py` takes from the team's token bucket, then `budget.py` reserves an estimated cost. Both run in Redis; either can end the request with a 429.
 3. `router.py` resolves the model alias to an ordered list of providers, skips those whose `breaker.py` state is open, and retries or falls back until the first byte is sent.
-4. `proxy.py` streams upstream chunks to the client while `tokens.py` counts on the side path.
+4. `proxy.py` waits for the first upstream event before answering, so failures until then still get a real status code. It then sends each event to the client and only afterwards passes it to `tokens.py` for counting. The gateway always asks the provider for usage and hides the usage event if the client did not ask for it.
 5. When the stream ends, fails or is cancelled, `budget.py` reconciles the reservation against actual usage and `metrics.py` records the result. Every exit path must reach this step, or the reservation leaks.
 
 ## Rules for the gateway

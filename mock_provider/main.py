@@ -4,7 +4,7 @@ import os
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -95,10 +95,18 @@ async def tracked(chunks: AsyncIterator[str], stats: Stats) -> AsyncIterator[str
         raise
 
 
-async def complete(request: ChatRequest, behaviour: Behaviour) -> dict[str, Any]:
+async def disconnected_within(http: Request, seconds: float) -> bool:
+    try:
+        async with asyncio.timeout(seconds):
+            while (await http.receive())["type"] != "http.disconnect":
+                pass
+        return True
+    except TimeoutError:
+        return False
+
+
+def completion(request: ChatRequest, behaviour: Behaviour) -> dict[str, Any]:
     count, finish_reason = planned_output(request, behaviour)
-    total_ms = behaviour.first_token_delay_ms + behaviour.token_delay_ms * (count - 1)
-    await asyncio.sleep(total_ms / 1000)
     message = {"role": "assistant", "content": "".join(f"tok{i} " for i in range(count))}
     response: dict[str, Any] = {
         "id": "chatcmpl-mock",
@@ -128,7 +136,7 @@ def create_app(initial: Behaviour | None = None) -> FastAPI:
         return stats
 
     @app.post("/v1/chat/completions", response_model=None)
-    async def chat(request: ChatRequest) -> Response:
+    async def chat(request: ChatRequest, http: Request) -> Response:
         stats.requests += 1
         if behaviour.error_status is not None:
             error = {"message": "Injected failure", "type": "mock_error", "code": "mock_failure"}
@@ -136,8 +144,13 @@ def create_app(initial: Behaviour | None = None) -> FastAPI:
         if request.stream:
             chunks = tracked(generate(request, behaviour), stats)
             return StreamingResponse(chunks, media_type="text/event-stream")
-        response = await complete(request, behaviour)
-        stats.completed += 1
+        response = completion(request, behaviour)
+        count, _ = planned_output(request, behaviour)
+        delay_ms = behaviour.first_token_delay_ms + behaviour.token_delay_ms * (count - 1)
+        if await disconnected_within(http, delay_ms / 1000):
+            stats.cancelled += 1
+        else:
+            stats.completed += 1
         return JSONResponse(response)
 
     return app

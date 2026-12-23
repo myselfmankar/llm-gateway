@@ -7,13 +7,15 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from mock_provider.main import create_app
+from gateway.config import GatewayConfig
+from gateway.main import create_app as create_gateway
+from mock_provider.main import create_app as create_mock
 
 
 @asynccontextmanager
 async def serve(app: FastAPI) -> AsyncIterator[str]:
     """Run the app on a real socket: dropped connections cannot be tested in-process."""
-    server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="critical", lifespan="off"))
+    server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="critical", lifespan="on"))
     task = asyncio.create_task(server.serve())
     while not server.started:
         if task.done():
@@ -30,6 +32,28 @@ async def serve(app: FastAPI) -> AsyncIterator[str]:
 
 @pytest.fixture
 async def mock() -> AsyncIterator[httpx.AsyncClient]:
-    async with serve(create_app()) as url:
+    async with serve(create_mock()) as url:
+        async with httpx.AsyncClient(base_url=url, trust_env=False, timeout=5) as client:
+            yield client
+
+
+@pytest.fixture
+async def gateway(mock: httpx.AsyncClient) -> AsyncIterator[httpx.AsyncClient]:
+    mock_url = str(mock.base_url).rstrip("/") + "/v1"
+    config = GatewayConfig.model_validate(
+        {
+            "providers": {
+                "mock": {"base_url": mock_url},
+                "impatient": {"base_url": mock_url, "timeout_seconds": 0.2},
+                "dead": {"base_url": "http://127.0.0.1:1/v1"},
+            },
+            "models": {
+                "chat": [{"provider": "mock", "model": "mock-model"}],
+                "impatient": [{"provider": "impatient", "model": "mock-model"}],
+                "dead": [{"provider": "dead", "model": "mock-model"}],
+            },
+        }
+    )
+    async with serve(create_gateway(config)) as url:
         async with httpx.AsyncClient(base_url=url, trust_env=False, timeout=5) as client:
             yield client

@@ -1,0 +1,15 @@
+# <PROVIDER>_BASE_URL environment variables override base_url (Docker Compose uses this).
+# A hosted provider also needs api_key_env: the name of the variable that holds its key.
+providers:
+  mock:
+    base_url: http://localhost:9000/v1
+  ollama:
+    base_url: http://localhost:11434/v1
+
+models:
+  mock-chat:
+    - provider: mock
+      model: mock-model
+  llama:
+    - provider: ollama
+      model: llama3.2
