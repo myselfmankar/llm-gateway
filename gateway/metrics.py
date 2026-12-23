@@ -1,10 +1,11 @@
 import time
+from collections.abc import Iterable
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 from gateway.breaker import CircuitBreaker
 from gateway.budget import Budget, Reservation
-from gateway.config import Target
+from gateway.config import GatewayConfig, Target
 from gateway.tokens import TokenCounter
 
 
@@ -68,9 +69,24 @@ class Metrics:
             "gateway_time_to_first_token_seconds",
             "Time from request to the first streamed event",
             ["model", "provider"],
-            buckets=(0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60),
+            buckets=(0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1, 2, 5, 10, 30, 60),
             registry=self.registry,
         )
+
+    def start_at_zero(self, config: GatewayConfig, teams: Iterable[str]) -> None:
+        """Prometheus cannot see an increase from "missing" to 1, only from 0 to 1."""
+        for provider in config.providers:
+            self.retries.labels(provider)
+            for reason in ("status", "connection", "timeout", "interrupted"):
+                self.provider_failures.labels(provider, reason)
+        for model, targets in config.models.items():
+            for target in targets:
+                self.requests.labels(model, target.provider, "completed")
+            for target in targets[1:]:
+                self.fallbacks.labels(model, target.provider)
+        for team in teams:
+            for reason in ("rate_limit", "budget"):
+                self.rejections.labels(team, reason)
 
     def watch_breakers(self, breakers: dict[str, CircuitBreaker]) -> None:
         for provider, breaker in breakers.items():

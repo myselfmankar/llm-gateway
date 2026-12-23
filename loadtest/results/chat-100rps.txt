@@ -1,0 +1,11 @@
+Streamed chat, 100 requests/s for 20 s per target, one gateway process
+Mock provider: 200 ms to first token, then 20 tokens 20 ms apart
+
+milliseconds                          median       p95       p99
+Whole response, direct                 604.3     612.8     617.7
+Whole response, through gateway       3558.1   11606.3   16182.3
+Difference (gateway overhead)         2953.8   10993.5   15564.6
+First byte, through gateway           3239.1   11273.4   15984.1
+
+Completed: direct 100.00% of 2000, gateway 100.00% of 893
+Requests k6 could not start in time: 1107

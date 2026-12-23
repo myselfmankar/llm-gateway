@@ -83,6 +83,7 @@ def create_app(config: GatewayConfig, teams: TeamsConfig, redis_url: str) -> Fas
         for name in config.providers
     }
     metrics.watch_breakers(breakers)
+    metrics.start_at_zero(config, teams.teams)
     client = httpx.AsyncClient(limits=httpx.Limits(max_connections=1000))
     redis = connect_redis(redis_url)
     authenticator = Authenticator(teams.teams)

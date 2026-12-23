@@ -1,6 +1,6 @@
 # LLM Gateway
 
-One OpenAI-compatible API in front of several LLM providers. It is a learning project, built in steps. So far it has streaming pass-through, token counting, retry, fallback, a circuit breaker, API keys, rate limits, budgets and basic metrics.
+One OpenAI-compatible API in front of several LLM providers. It is a learning project, built in steps. So far it has streaming pass-through, token counting, retry, fallback, a circuit breaker, API keys, rate limits, budgets and a Grafana dashboard.
 
 ## Run it
 
@@ -12,7 +12,7 @@ curl -N localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model": "mock-chat", "stream": true, "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-Metrics are at `localhost:8080/metrics`. Models and providers are set in `config/providers.yaml`; restart the gateway after editing it.
+The dashboard is at `localhost:3000` and raw metrics are at `localhost:8080/metrics`. Models and providers are set in `config/providers.yaml`; restart the gateway after editing it.
 
 ## Teams, rate limits and budgets
 
@@ -50,3 +50,30 @@ The provider rows below show what the client sees when no other provider could t
 | Provider drops or times out mid-stream | An `upstream_interrupted` SSE error event, then the stream closes without `[DONE]` | `interrupted` |
 | Client disconnects | Nothing; the upstream request is cancelled, and the team pays for the tokens used so far | `client_disconnected` |
 | Provider omits usage | A normal response; tokens are estimated with a tokenizer | `completed` |
+
+## Measured results
+
+All runs use the mock provider on one laptop, with the load generator, gateway and providers sharing its CPU. They measure the gateway's overhead, not the speed of any real model. The full output is in `loadtest/results/`.
+
+**Overhead at 50 streamed requests per second, one gateway process**
+
+| Whole response | Median | p95 | p99 |
+|---|---|---|---|
+| Direct to the provider | 603 ms | 610 ms | 630 ms |
+| Through the gateway | 609 ms | 632 ms | 649 ms |
+
+All 1,000 gateway responses were complete. Each request was authenticated and checked against a rate limit and three budgets.
+
+**Where it stops keeping up:** at 100 requests per second the single gateway process used a whole CPU core. The median response took 3.6 s, and k6 could not start 1,107 of the 2,000 planned requests. The provider handled the same load directly with a 604 ms median.
+
+**Failover at 20 requests per second:** the main provider returned errors for 12 seconds. Every response was still complete, and the main provider was back in use 30.7 s after it broke, against a breaker wait of 30 s.
+
+![Dashboard during the failover run, just after the 100 requests per second run](docs/dashboard.jpg)
+
+To repeat the runs, put a key for the `loadtest` team in `.env` and its hash in `config/teams.yaml`, then:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.load.yml up -d
+docker compose --profile load run --rm --no-deps k6 run -q chat.js
+docker compose --profile load run --rm --no-deps k6 run -q failover.js
+```

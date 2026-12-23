@@ -1,0 +1,9 @@
+Main provider returns 503 from 8 s to 20 s, at 20 requests/s for 50 s
+
+phase             main    backup median ms    p95 ms    max ms
+healthy            160         0       609       619       639
+broken               0       240       610       649       809
+repaired           223       378       610       621       674
+
+Complete responses: 100.00%
+Main provider back in use 30.7 s after it broke (the breaker waits 30 s)

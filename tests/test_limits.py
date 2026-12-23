@@ -199,3 +199,9 @@ async def test_redis_down_returns_503_without_calling_a_provider(
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "limits_unavailable"
     assert (await mock.get("/stats")).json()["requests"] == 0
+
+
+async def test_counters_exist_before_the_first_event(gateway: httpx.AsyncClient) -> None:
+    metrics = (await gateway.get("/metrics")).text
+    assert 'gateway_retries_total{provider="mock"} 0.0' in metrics
+    assert 'gateway_fallbacks_total{model="pair",provider="backup"} 0.0' in metrics

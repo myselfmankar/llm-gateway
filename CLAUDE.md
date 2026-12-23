@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Build steps 1 to 3 are done: mock provider, streaming pass-through, token counting, `/metrics`, retry, fallback, circuit breaker, API keys, rate limits and budgets. Anything about Prometheus, Grafana or k6 is still the plan, so check that a file exists before relying on it.
+All four build steps have code. `DESIGN.md` holds only questions for the owner to answer. Gemini is not configured, and Ollama has not been tested with the gateway yet.
 
 In the step that needs it, add each service to `docker-compose.yml`, and each new package to the `app` stage of the `Dockerfile` and to the `test` service's mounts.
 
@@ -34,8 +34,9 @@ Python 3.12, FastAPI, uvicorn, httpx (async), redis-py (asyncio), prometheus-cli
 - Tests: `pytest -q`
 - Single test: `pytest tests/test_breaker.py::test_name -q` (or `pytest -k "breaker" -q`)
 - Lint and format: `ruff check . && ruff format .`
-- Load test (bash): `docker run --rm -i --network host grafana/k6 run - < loadtest/chat.js`
-- Load test (PowerShell, which has no `<` redirection): `Get-Content -Raw loadtest/chat.js | docker run --rm -i --network host grafana/k6 run -`
+- Dashboard: http://localhost:3000, Prometheus: http://localhost:9090
+- Load tests need the stack without auto-reload: `docker compose -f docker-compose.yml -f docker-compose.load.yml up -d`. Go back with `docker compose up -d`
+- Overhead: `docker compose --profile load run --rm --no-deps k6 run -q chat.js` (add `-e RATE=100` before `k6` to change the load). Failover: the same with `failover.js`. Run one at a time; results go to `loadtest/results/`
 
 Update this section as the real commands appear.
 

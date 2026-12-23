@@ -10,6 +10,15 @@ teams:
       five_hour: 1
       weekly: 5
       monthly: 15
+  # Used by the k6 scripts: limits are checked on every request but never reached.
+  loadtest:
+    key_sha256: "539084ef2f66a39d1515e41ffc273ae0e658dccea09a3e4fe1b204f4cc4c6ac6"
+    requests_per_minute: 600000
+    burst: 10000
+    budgets_usd:
+      five_hour: 100000
+      weekly: 100000
+      monthly: 100000
 
 limits:
   default_max_tokens: 1024
