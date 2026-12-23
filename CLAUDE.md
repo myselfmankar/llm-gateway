@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Build steps 1 and 2 are done: mock provider, streaming pass-through, token counting, `/metrics`, retry, fallback and circuit breaker. Anything about keys, limits, budgets, Prometheus, Grafana or k6 is still the plan, so check that a file exists before relying on it.
+Build steps 1 to 3 are done: mock provider, streaming pass-through, token counting, `/metrics`, retry, fallback, circuit breaker, API keys, rate limits and budgets. Anything about Prometheus, Grafana or k6 is still the plan, so check that a file exists before relying on it.
 
 In the step that needs it, add each service to `docker-compose.yml`, and each new package to the `app` stage of the `Dockerfile` and to the `test` service's mounts.
 
@@ -25,6 +25,8 @@ Python 3.12, FastAPI, uvicorn, httpx (async), redis-py (asyncio), prometheus-cli
 - Install: `pip install -e .[dev]`
 - Start the stack: `docker compose up -d`. Source is mounted and auto-reloads, so do not rebuild or restart after code changes. After editing `config/*.yaml`, run `docker compose restart gateway`
 - Rebuild only when `pyproject.toml` dependencies or the `Dockerfile` change: `docker compose up -d --build`
+- Create a team key and its hash: `docker compose exec gateway python -m gateway.auth`. The local demo key is `GATEWAY_DEMO_KEY` in `.env`
+- Tests need Redis (`docker compose up -d redis`); they use database 15 and a new team name per test
 - Tests in Docker: `docker compose exec test python -m pytest -q -p no:cacheprovider`
 - Lint in Docker: `docker compose exec test ruff check --no-cache .`
 - Run the mock provider only: `uvicorn mock_provider.main:app --port 9000`
@@ -41,7 +43,7 @@ Update this section as the real commands appear.
 
 - `gateway/`: app code (`main.py`, `config.py`, `auth.py`, `proxy.py`, `providers.py`, `router.py`, `errors.py`, `breaker.py`, `limiter.py`, `budget.py`, `metrics.py`, `tokens.py`)
 - `mock_provider/`: fake OpenAI-style provider with configurable latency, token count, usage and failure injection
-- `config/`: `teams.yaml` (keys, rate limits, budgets), `providers.yaml` (base URLs, prices, model aliases)
+- `config/`: `teams.yaml` (key hashes, rate limits, budgets), `providers.yaml` (base URLs, prices, model aliases)
 - `monitoring/`: Prometheus config, Grafana provisioning and dashboard JSON
 - `loadtest/`: k6 scripts
 - `tests/`: unit tests and failure-behaviour tests
@@ -55,7 +57,7 @@ How the modules fit together for one `/v1/chat/completions` call:
 2. `limiter.py` takes from the team's token bucket, then `budget.py` reserves an estimated cost. Both run in Redis; either can end the request with a 429.
 3. `router.py` resolves the model alias to an ordered list of providers, skips those whose `breaker.py` state is open, and retries or falls back until the first byte is sent.
 4. `proxy.py` waits for the first upstream event before answering, so failures until then still get a real status code. It then sends each event to the client and only afterwards passes it to `tokens.py` for counting. The gateway always asks the provider for usage and hides the usage event if the client did not ask for it.
-5. When the stream ends, fails or is cancelled, `budget.py` reconciles the reservation against actual usage and `metrics.py` records the result. Every exit path must reach this step, or the reservation leaks.
+5. When the stream ends, fails or is cancelled, `budget.py` reconciles the reservation against actual usage and `metrics.py` records the result. `RequestRecord.finish` does both and must run exactly once on every exit path, or the reservation leaks until `hold_seconds` passes.
 
 ## Rules for the gateway
 
@@ -69,7 +71,7 @@ How the modules fit together for one `/v1/chat/completions` call:
 8. Cancel the upstream request when the client disconnects.
 9. Document every failure behaviour in the README and cover it with a test.
 10. Retry on connection errors, 429 and 5xx, then fall back. A timeout falls back without a retry. Return other 4xx errors straight to the client.
-11. Reserve estimated input tokens (plus a safety margin) and `max_tokens`, priced at the most expensive provider in the fallback list. If the client omits `max_tokens`, set and enforce a default cap.
+11. Reserve estimated input tokens (plus a safety margin) and `max_tokens`, priced at the most expensive provider in the fallback list. If the client omits `max_tokens`, set and enforce a default cap. A team can have 5-hour, weekly and monthly budgets on fixed UTC boundaries; a request must fit all of them. Money is stored as whole micro-dollars.
 12. If Redis is down, reject requests with a 503, to keep the zero-overspend guarantee.
 
 ## Scope: do not build

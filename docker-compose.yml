@@ -7,6 +7,7 @@ services:
       uvicorn gateway.main:app --host 0.0.0.0 --port 8080
       --reload --reload-dir gateway
     environment:
+      REDIS_URL: redis://redis:6379/0
       MOCK_BASE_URL: http://mock:9000/v1
       MOCK_BACKUP_BASE_URL: http://mock-backup:9000/v1
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
@@ -18,12 +19,28 @@ services:
       - ./gateway:/app/gateway:ro
       - ./config:/app/config:ro
     depends_on:
+      redis:
+        condition: service_healthy
       mock:
         condition: service_healthy
       mock-backup:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8080/metrics', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    # Budgets must survive a restart, so every write goes to disk within a second.
+    command: redis-server --appendonly yes
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -59,9 +76,17 @@ services:
       target: dev
     command: sleep infinity
     init: true
+    environment:
+      REDIS_URL: redis://redis:6379/15
+    depends_on:
+      redis:
+        condition: service_healthy
     volumes:
       - ./mock_provider:/app/mock_provider:ro
       - ./gateway:/app/gateway:ro
       - ./config:/app/config:ro
       - ./tests:/app/tests:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
+
+volumes:
+  redis-data:

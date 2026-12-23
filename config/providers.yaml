@@ -8,13 +8,17 @@ providers:
   ollama:
     base_url: http://localhost:11434/v1
 
-# Targets are tried in order.
+# Targets are tried in order. Prices are in dollars per million tokens; leave them out if free.
 models:
   mock-chat:
     - provider: mock
       model: mock-model
+      input_per_million: 0.50
+      output_per_million: 1.50
     - provider: mock_backup
       model: mock-backup-model
+      input_per_million: 1.00
+      output_per_million: 3.00
   llama:
     - provider: ollama
       model: llama3.2

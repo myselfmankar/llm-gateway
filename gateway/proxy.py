@@ -72,8 +72,11 @@ class RelayResponse(StreamingResponse):
             elif self._outcome == "interrupted":
                 self._breaker.record_failure()
                 self._record.provider_failed("interrupted")
-            self._record.finish(self._outcome)
-            await self._upstream.aclose()
+            self._record.set_outcome(self._outcome)
+            try:
+                await self._upstream.aclose()
+            finally:
+                await self._record.finish()
 
 
 async def prepend(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
@@ -118,10 +121,10 @@ async def open_response(
                 raise UpstreamFailure("status", response)
             breaker.record_success()
             if upstream.is_error:
-                record.finish("upstream_error", count_tokens=False)
+                record.set_outcome("upstream_error", count_tokens=False)
             else:
                 record.counter.feed_response(content)
-                record.finish("completed")
+                record.set_outcome("completed")
             return response
 
         # Read one event before answering: until then the client can still get a real error status.
@@ -160,8 +163,15 @@ async def cancel_on_disconnect[T](http: Request, work: Coroutine[None, None, T])
 async def respond(
     http: Request, work: Coroutine[None, None, Response], record: RequestRecord
 ) -> Response:
+    response: Response | None = None
     try:
-        return await cancel_on_disconnect(http, work)
+        response = await cancel_on_disconnect(http, work)
     except ClientDisconnected:
-        record.finish("client_disconnected", count_tokens=False)
-        return Response(status_code=499)
+        # The provider had already started, so charge for the input it was sent.
+        record.set_outcome("client_disconnected")
+        response = Response(status_code=499)
+    finally:
+        # A relayed stream is still running here and finishes its own record.
+        if not isinstance(response, RelayResponse):
+            await record.finish()
+    return response

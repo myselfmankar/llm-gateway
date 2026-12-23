@@ -31,7 +31,7 @@ async def route(
                 await asyncio.sleep(backoff_seconds(attempt, settings.backoff_seconds))
             if not breaker.allow():
                 break
-            record.start_attempt(target.provider, is_retry=attempt > 0)
+            record.start_attempt(target, is_retry=attempt > 0)
             try:
                 response = await send(target)
             except UpstreamFailure as failure:
@@ -49,7 +49,7 @@ async def route(
                 return response
 
     if last_failure is None:
-        record.finish("no_provider", count_tokens=False)
+        record.set_outcome("no_provider", count_tokens=False)
         return error_response(503, "no_provider_available", "Every provider is paused; retry soon")
-    record.finish("upstream_error", count_tokens=False)
+    record.set_outcome("upstream_error", count_tokens=False)
     return last_failure

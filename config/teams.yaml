@@ -1,0 +1,17 @@
+# Create a key and its hash with: docker compose exec gateway python -m gateway.auth
+# Every budget is optional, and a request must fit in all that are set. They reset on fixed UTC
+# times: five_hour in 5-hour blocks, weekly on Monday, monthly on the 1st.
+teams:
+  demo:
+    key_sha256: "6569cf28852c4f259a8f536177c5e59287165508c8778541e075e96caff603a7"
+    requests_per_minute: 60
+    burst: 10
+    budgets_usd:
+      five_hour: 1
+      weekly: 5
+      monthly: 15
+
+limits:
+  default_max_tokens: 1024
+  input_safety_margin: 1.2
+  hold_seconds: 3600

@@ -17,6 +17,12 @@ def count_text(text: str) -> int:
     return len(encoding().encode(text, disallowed_special=()))
 
 
+def estimate_prompt(request: dict[str, Any]) -> int:
+    """Count everything billed as input; the JSON syntax makes this lean high, which is safe."""
+    billed = {key: request.get(key) for key in ("messages", "tools", "response_format")}
+    return count_text(json.dumps(billed, ensure_ascii=False))
+
+
 def parse_event(event: bytes) -> dict[str, Any] | None:
     if not event.startswith(b"data:"):
         return None

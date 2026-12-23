@@ -3,6 +3,8 @@ import time
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 from gateway.breaker import CircuitBreaker
+from gateway.budget import Budget, Reservation
+from gateway.config import Target
 from gateway.tokens import TokenCounter
 
 
@@ -19,6 +21,23 @@ class Metrics:
             "gateway_tokens",
             "Tokens, reported by the provider or estimated",
             ["model", "provider", "kind", "source"],
+            registry=self.registry,
+        )
+        self.cost = Counter(
+            "gateway_cost_usd",
+            "Money spent, in dollars",
+            ["team", "model", "provider"],
+            registry=self.registry,
+        )
+        self.rejections = Counter(
+            "gateway_rejections",
+            "Requests refused by a limit before reaching a provider",
+            ["team", "reason"],
+            registry=self.registry,
+        )
+        self.settle_failures = Counter(
+            "gateway_settle_failures",
+            "Finished requests whose cost could not be saved in Redis",
             registry=self.registry,
         )
         self.retries = Counter(
@@ -59,18 +78,33 @@ class Metrics:
 
 
 class RequestRecord:
-    """Collects what one request used and writes it to the metrics when it ends."""
+    """Collects what one request used; `finish` must run exactly once, however it ends."""
 
-    def __init__(self, metrics: Metrics, model: str, counter: TokenCounter) -> None:
+    def __init__(
+        self,
+        metrics: Metrics,
+        team: str,
+        model: str,
+        counter: TokenCounter,
+        budget: Budget,
+        reservation: Reservation,
+    ) -> None:
         self.counter = counter
         self._metrics = metrics
+        self._team = team
         self._labels = {"model": model, "provider": "none"}
+        self._budget = budget
+        self._reservation = reservation
+        self._target: Target | None = None
+        self._outcome = "gateway_error"
+        self._count_tokens = False
         self._started = time.perf_counter()
 
-    def start_attempt(self, provider: str, is_retry: bool) -> None:
-        self._labels["provider"] = provider
+    def start_attempt(self, target: Target, is_retry: bool) -> None:
+        self._target = target
+        self._labels["provider"] = target.provider
         if is_retry:
-            self._metrics.retries.labels(provider).inc()
+            self._metrics.retries.labels(target.provider).inc()
 
     def provider_failed(self, reason: str) -> None:
         self._metrics.provider_failures.labels(self._labels["provider"], reason).inc()
@@ -82,11 +116,21 @@ class RequestRecord:
         elapsed = time.perf_counter() - self._started
         self._metrics.first_token.labels(**self._labels).observe(elapsed)
 
-    def finish(self, outcome: str, *, count_tokens: bool = True) -> None:
-        self._metrics.requests.labels(**self._labels, outcome=outcome).inc()
-        if not count_tokens:
-            return
+    def set_outcome(self, outcome: str, *, count_tokens: bool = True) -> None:
+        self._outcome = outcome
+        self._count_tokens = count_tokens
+
+    async def finish(self) -> None:
+        self._metrics.requests.labels(**self._labels, outcome=self._outcome).inc()
+        cost = self._record_usage(self._target) if self._target and self._count_tokens else 0
+        if not await self._budget.settle(self._reservation, cost):
+            self._metrics.settle_failures.inc()
+
+    def _record_usage(self, target: Target) -> int:
         usage = self.counter.result()
         tokens = self._metrics.tokens
         tokens.labels(**self._labels, kind="prompt", source=usage.source).inc(usage.prompt)
         tokens.labels(**self._labels, kind="completion", source=usage.source).inc(usage.completion)
+        cost = target.cost(usage.prompt, usage.completion)
+        self._metrics.cost.labels(team=self._team, **self._labels).inc(cost / 1_000_000)
+        return cost
